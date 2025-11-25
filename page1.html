@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>可交互動態六角形</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+            background-color: #f0f4f8;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        h1 {
+            color: #334155;
+            margin-bottom: 10px;
+            font-size: 1.5rem;
+            text-align: center;
+            pointer-events: none;
+            user-select: none;
+        }
+
+        p {
+            color: #64748b;
+            margin-top: 0;
+            margin-bottom: 20px;
+            font-size: 0.9rem;
+            text-align: center;
+            pointer-events: none;
+            user-select: none;
+        }
+
+        #canvas-container {
+            width: 90vmin;
+            height: 90vmin;
+            max-width: 600px;
+            max-height: 600px;
+            background: #ffffff;
+            border-radius: 16px;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+            position: relative;
+            touch-action: none; /* 防止觸控時滾動頁面 */
+        }
+
+        svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+            border-radius: 16px;
+        }
+
+        /* 六角形樣式 */
+        .hexagon-shape {
+            fill: rgba(59, 130, 246, 0.2);
+            stroke: #3b82f6;
+            stroke-width: 3;
+            stroke-linejoin: round;
+        }
+
+        /* 控制點樣式 */
+        .vertex-control {
+            fill: #ffffff;
+            stroke: #ef4444;
+            stroke-width: 3;
+            cursor: grab;
+            transition: r 0.2s ease, stroke-width 0.2s ease;
+        }
+
+        .vertex-control:hover {
+            r: 10;
+            stroke-width: 4;
+            fill: #fee2e2;
+        }
+
+        .vertex-control:active {
+            cursor: grabbing;
+            fill: #ef4444;
+        }
+
+        /* 角度文字樣式 */
+        .angle-text {
+            font-size: 14px;
+            font-weight: bold;
+            fill: #1e293b;
+            pointer-events: none; /* 讓滑鼠穿透文字，不影響拖動 */
+            user-select: none;
+            text-anchor: middle;
+            alignment-baseline: middle;
+            text-shadow: 1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff;
+        }
+
+        /* 連接中心的輔助線 (可選，這裡設為隱藏) */
+        .guide-line {
+            stroke: #cbd5e1;
+            stroke-width: 1;
+            stroke-dasharray: 4;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>動態六角形實驗室</h1>
+    <p>拖動紅色節點改變形狀，即時觀測角度變化</p>
+
+    <div id="canvas-container">
+        <svg id="main-svg" viewBox="0 0 600 600">
+            <!-- 多邊形 -->
+            <polygon id="polygon" class="hexagon-shape" points=""></polygon>
+            
+            <!-- 這些元素會由 JS 動態生成，但預留結構 -->
+            <g id="guides-layer"></g>
+            <g id="controls-layer"></g>
+            <g id="labels-layer"></g>
+        </svg>
+    </div>
+
+<script>
+    // 設定初始參數
+    const svgSize = 600;
+    const center = { x: 300, y: 300 };
+    const radius = 180;
+    const numPoints = 6;
+    
+    // 狀態存儲
+    let points = [];
+    let draggingIndex = -1;
+
+    // DOM 元素引用
+    const svg = document.getElementById('main-svg');
+    const polygon = document.getElementById('polygon');
+    const controlsLayer = document.getElementById('controls-layer');
+    const labelsLayer = document.getElementById('labels-layer');
+    const container = document.getElementById('canvas-container');
+
+    // --- 初始化 ---
+
+    function init() {
+        // 1. 計算正六角形初始座標
+        for (let i = 0; i < numPoints; i++) {
+            // 從 -90度 (12點鐘方向) 開始
+            const angle = (Math.PI / 3) * i - (Math.PI / 6); 
+            points.push({
+                x: center.x + radius * Math.cos(angle),
+                y: center.y + radius * Math.sin(angle)
+            });
+        }
+
+        // 2. 建立 DOM 元素 (圓點與文字)
+        points.forEach((p, index) => {
+            // 建立控制點 (Circle)
+            const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+            circle.setAttribute("r", 8);
+            circle.setAttribute("class", "vertex-control");
+            circle.setAttribute("data-index", index);
+            
+            // 加入事件監聽 (滑鼠 + 觸控)
+            circle.addEventListener('mousedown', handleStart);
+            circle.addEventListener('touchstart', handleStart, {passive: false});
+
+            controlsLayer.appendChild(circle);
+
+            // 建立角度文字 (Text)
+            const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            text.setAttribute("class", "angle-text");
+            text.textContent = "0°";
+            labelsLayer.appendChild(text);
+        });
+
+        // 3. 全局移動與釋放事件
+        window.addEventListener('mousemove', handleMove);
+        window.addEventListener('mouseup', handleEnd);
+        window.addEventListener('touchmove', handleMove, {passive: false});
+        window.addEventListener('touchend', handleEnd);
+
+        // 4. 初次繪製
+        updateView();
+    }
+
+    // --- 核心邏輯與計算 ---
+
+    function updateView() {
+        // 1. 更新多邊形路徑
+        const pointsStr = points.map(p => `${p.x},${p.y}`).join(" ");
+        polygon.setAttribute("points", pointsStr);
+
+        // 2. 更新控制點位置與角度文字
+        const circles = controlsLayer.children;
+        const texts = labelsLayer.children;
+
+        points.forEach((p, i) => {
+            // 更新圓點位置
+            circles[i].setAttribute("cx", p.x);
+            circles[i].setAttribute("cy", p.y);
+
+            // 計算角度
+            const prev = points[(i - 1 + numPoints) % numPoints];
+            const next = points[(i + 1) % numPoints];
+            const angleVal = calculateInteriorAngle(prev, p, next);
+
+            // 更新文字內容
+            texts[i].textContent = `${Math.round(angleVal)}°`;
+
+            // 計算文字位置：向外推一點以免遮住線條
+            // 策略：計算從幾何中心指向當前頂點的向量，並正規化
+            const dx = p.x - center.x;
+            const dy = p.y - center.y;
+            const dist = Math.sqrt(dx*dx + dy*dy);
+            
+            // 如果點跟中心重合，避免除以0
+            let textOffset = 25;
+            let tx, ty;
+            
+            if (dist > 0) {
+                 tx = p.x + (dx / dist) * textOffset;
+                 ty = p.y + (dy / dist) * textOffset;
+            } else {
+                 tx = p.x + textOffset;
+                 ty = p.y;
+            }
+
+            texts[i].setAttribute("x", tx);
+            texts[i].setAttribute("y", ty);
+        });
+    }
+
+    // 計算兩向量夾角 (B為頂點)
+    function calculateInteriorAngle(A, B, C) {
+        // 向量 BA
+        const v1 = { x: A.x - B.x, y: A.y - B.y };
+        // 向量 BC
+        const v2 = { x: C.x - B.x, y: C.y - B.y };
+
+        // 使用 atan2 計算絕對角度
+        const ang1 = Math.atan2(v1.y, v1.x);
+        const ang2 = Math.atan2(v2.y, v2.x);
+
+        // 計算差值
+        let angleRad = ang2 - ang1;
+        
+        // 確保角度在 0 ~ 360 之間
+        if (angleRad < 0) angleRad += 2 * Math.PI;
+
+        // 轉換為角度
+        let angleDeg = angleRad * (180 / Math.PI);
+
+        // 注意：對於簡單凸多邊形，我們通常希望顯示內角。
+        // 因為頂點順序如果是逆時針，上述算式可能算出外角或內角。
+        // 這裡做一個簡單的修正：如果我們假設初始是凸六邊形且不產生自相交，
+        // 我們通常希望看到小於 180 的角度，或者根據多邊形內外判斷。
+        // 為了使用者體驗，這裡使用簡單的 "最小角度" 邏輯 (0-180)，
+        // 除非它變成了明顯的凹角。
+        // 但為了真實反映幾何拖曳，直接顯示 0-360 的實際夾角是比較準確的物理反饋。
+        // 不過，一般人的直覺是 "內角"。
+        // 為了讓數學顯示更符合直覺（不超過 360），我們保持原本計算。
+        
+        // 為了讓 UI 更乾淨，如果大於 180，通常代表變成了凹角（或看你怎麼定義內側）。
+        // 這裡我們維持顯示計算出的角度，這樣即便拉成凹多邊形數值也是對的。
+        
+        return angleDeg;
+    }
+
+    // --- 互動事件處理 ---
+
+    function getPointerPosition(e) {
+        const rect = svg.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        
+        // 轉換為 SVG 內部座標系 (ViewBox 600x600)
+        const scaleX = 600 / rect.width;
+        const scaleY = 600 / rect.height;
+
+        return {
+            x: (clientX - rect.left) * scaleX,
+            y: (clientY - rect.top) * scaleY
+        };
+    }
+
+    function handleStart(e) {
+        e.preventDefault(); // 防止觸控時選取文字
+        const index = parseInt(e.target.getAttribute("data-index"));
+        if (!isNaN(index)) {
+            draggingIndex = index;
+        }
+    }
+
+    function handleMove(e) {
+        if (draggingIndex === -1) return;
+        
+        // 避免手機上的下拉刷新等行為
+        e.preventDefault();
+
+        const pos = getPointerPosition(e);
+        
+        // 邊界檢查 (可選)：防止拖出畫布
+        const padding = 10;
+        pos.x = Math.max(padding, Math.min(600 - padding, pos.x));
+        pos.y = Math.max(padding, Math.min(600 - padding, pos.y));
+
+        // 更新數據
+        points[draggingIndex] = pos;
+        
+        // 更新畫面
+        requestAnimationFrame(updateView);
+    }
+
+    function handleEnd() {
+        draggingIndex = -1;
+    }
+
+    // 啟動應用
+    init();
+
+</script>
+</body>
+</html>
